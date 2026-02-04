@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>3D Splat - Controls Fixed</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Arial Black', sans-serif; }
+        #ui-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 10; color: white; }
+        #game-info { position: absolute; top: 10px; width: 100%; display: flex; justify-content: center; gap: 20px; }
+        .info-panel { background: rgba(0,0,0,0.7); padding: 5px 15px; border-radius: 10px; border: 2px solid #fff; font-size: 1.2rem; }
+        #weapon-display { position: absolute; top: 70px; left: 20px; background: rgba(0,0,0,0.8); padding: 10px; border-radius: 5px; border-left: 5px solid #00ff00; }
+        #special-gauge-container { position: absolute; top: 20px; right: 20px; width: 200px; height: 30px; background: #333; border: 3px solid #fff; border-radius: 15px; overflow: hidden; }
+        #special-fill { width: 0%; height: 100%; background: #ffff00; }
+        #special-ready { position: absolute; top: 25px; right: 230px; color: #ffff00; font-size: 1.2rem; display: none; animation: flash 0.5s infinite; }
+        @keyframes flash { 0% { opacity: 1; } 50% { opacity: 0.3; } }
+        #central-msg { position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%); font-size: 8rem; display: none; text-shadow: 0 0 20px #000; pointer-events: none; }
+        #invincible-msg { position: absolute; bottom: 120px; left: 50%; transform: translateX(-50%); color: #ffff00; font-size: 1.2rem; display: none; }
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 20px; height: 20px; border: 2px solid #fff; border-radius: 50%; transform: translate(-50%, -50%); }
+        #status-bars { position: absolute; bottom: 20px; width: 100%; display: flex; justify-content: space-between; padding: 0 40px; box-sizing: border-box; }
+        #hp-fill { width: 100%; height: 20px; background: #ff3e3e; }
+        #ink-fill { position: absolute; bottom: 0; width: 40px; height: 100%; background: #00ff00; }
+        #result-screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); display: none; flex-direction: column; align-items: center; justify-content: center; pointer-events: auto; z-index: 100; }
+        .result-bar-bg { width: 80%; height: 50px; background: #333; border: 4px solid #fff; border-radius: 25px; overflow: hidden; display: flex; margin: 20px 0; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-overlay">
+        <div id="game-info">
+            <div class="info-panel">TIME: <span id="timer-txt">180</span></div>
+            <div class="info-panel">KILLS: <span id="kill-txt">0</span></div>
+        </div>
+        <div id="weapon-display">
+            ブキ: <span id="weapon-txt">シューター</span> [1,2,3]<br>
+            サブ: <span id="sub-txt">ボム</span> [右クリック]<br>
+            SP: <span id="spec-txt">チャクチ</span> [Q]
+        </div>
+        <div id="special-ready">SPECIAL READY!!</div>
+        <div id="special-gauge-container"><div id="special-fill"></div></div>
+        <div id="invincible-msg">無敵バリア展開中！</div>
+        <div id="central-msg">READY?</div>
+        <div id="crosshair"></div>
+        <div id="status-bars">
+            <div style="width:250px; background:rgba(0,0,0,0.7); border:2px solid #fff;"><div id="hp-fill"></div></div>
+            <div style="width:40px; height:150px; background:rgba(0,0,0,0.7); border:2px solid #fff; position:relative;"><div id="ink-fill"></div></div>
+        </div>
+    </div>
+
+    <div id="result-screen">
+        <div id="result-win-msg" style="font-size: 5rem;">WIN!</div>
+        <div class="result-bar-bg"><div id="bar-green" style="background:#00ff00;"></div><div id="bar-purple" style="background:#ff00ff;"></div></div>
+        <div id="percentage-txt" style="font-size: 2rem;"></div>
+        <button onclick="location.reload()" style="padding:10px 30px; font-size:1.5rem; cursor:pointer;">REMATCH</button>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- 設定変数 ---
+        let isGameActive = false;
+        let timeLeft = 180;
+        let playerKills = 0;
+        let specialGauge = 0;
+        const FLOOR_SIZE = 120;
+        const weaponSets = {
+            '1': { name: 'シューター', sub: 'ボム', spec: 'チャクチ' },
+            '2': { name: 'ローラー', sub: 'カーリング', spec: 'インクウェーブ' },
+            '3': { name: 'チャージャー', sub: 'トラップ', spec: 'メガホン' }
+        };
+        let currentSet = weaponSets['1'];
+        const playerStats = { hp: 100, ink: 100, color: 0x00ff00, isInvincible: false };
+        const teammates = [], enemies = [], inkSplashes = [];
+        let lastInkY = 0.01;
+
+        // --- Scene Setup ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0x707070));
+        const light = new THREE.DirectionalLight(0xffffff, 1.2);
+        light.position.set(30, 50, 20);
+        scene.add(light);
+
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(FLOOR_SIZE, FLOOR_SIZE), new THREE.MeshStandardMaterial({ color: 0x222222 }));
+        floor.rotation.x = -Math.PI / 2;
+        scene.add(floor);
+
+        const liftGroup = new THREE.Group();
+        const liftBase = new THREE.Mesh(new THREE.BoxGeometry(10, 1, 10), new THREE.MeshStandardMaterial({ color: 0xaaaa00 }));
+        liftGroup.add(liftBase);
+        const propeller = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 0.5), new THREE.MeshStandardMaterial({ color: 0xffff00 }));
+        propeller.position.y = 1;
+        liftGroup.add(propeller);
+        scene.add(liftGroup);
+        liftGroup.position.y = 0.5;
+
+        // --- Characters ---
+        const player = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 0.8), new THREE.MeshStandardMaterial({ color: 0x00ff00, transparent: true }));
+        player.position.set(0, 0.8, 50); scene.add(player);
+        camera.position.set(0, 3, 6); player.add(camera);
+
+        const createBot = (color, x, z, arr) => {
+            const bot = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 0.8), new THREE.MeshStandardMaterial({ color: color, transparent: true }));
+            bot.userData = { hp: 100, ink: 100, isDead: false, isDiving: false, isInvincible: false, color: color, lastShot: 0, spawnX: x, spawnZ: z, wanderAngle: Math.random()*6.28 };
+            bot.position.set(x, 0.8, z); scene.add(bot); arr.push(bot);
+        };
+        for(let i=0; i<3; i++) createBot(0x00ff00, (i-1)*15, 50, teammates);
+        for(let i=0; i<4; i++) createBot(0xff00ff, (i-1.5)*15, -50, enemies);
+
+        // --- Functions ---
+        function createInk(pos, color, owner, radius = 2.2) {
+            const splash = new THREE.Mesh(new THREE.CircleGeometry(radius, 8), new THREE.MeshBasicMaterial({ color: color, side: THREE.DoubleSide }));
+            lastInkY += 0.0001; splash.position.set(pos.x, lastInkY, pos.z); splash.rotation.x = -Math.PI / 2;
+            scene.add(splash);
+            inkSplashes.push({ x: pos.x, z: pos.z, radius: radius, color: color });
+            if(owner === player) specialGauge = Math.min(100, specialGauge + 0.5);
+
+            const dLift = new THREE.Vector2(pos.x, pos.z).distanceTo(new THREE.Vector2(liftGroup.position.x, liftGroup.position.z));
+            if(dLift < radius + 5) {
+                liftGroup.position.z = Math.max(-40, Math.min(40, liftGroup.position.z + (color === 0x00ff00 ? 0.5 : -0.5)));
+                propeller.rotation.y += 0.5;
+            }
+
+            const targets = [player, ...teammates, ...enemies];
+            targets.forEach(t => {
+                const isP = (t === player);
+                const stats = isP ? playerStats : t.userData;
+                if(t === owner || stats.isDead || stats.isInvincible) return;
+                if(new THREE.Vector2(pos.x, pos.z).distanceTo(new THREE.Vector2(t.position.x, t.position.z)) < radius) {
+                    if(isP) { playerStats.hp -= 10; if(playerStats.hp <= 0) respawn(player, playerStats, true); }
+                    else {
+                        t.userData.hp -= 15;
+                        if(t.userData.hp <= 0) {
+                            if(owner === player) { playerKills++; document.getElementById('kill-txt').innerText = playerKills; }
+                            t.userData.isDead = true; t.position.y = -20;
+                            setTimeout(() => respawn(t, t.userData, false), 3000);
+                        }
+                    }
+                }
+            });
+        }
+
+        function respawn(obj, stats, isP) {
+            const z = (isP || teammates.includes(obj)) ? 50 : -50;
+            obj.position.set((Math.random()-0.5)*20, 0.8, z);
+            if(!isP) { stats.isDead = false; obj.position.y = 0.8; } else { playerStats.hp = 100; }
+            stats.isInvincible = true; obj.material.opacity = 0.4;
+            if(isP) document.getElementById('invincible-msg').style.display = 'block';
+            setTimeout(() => { 
+                stats.isInvincible = false; obj.material.opacity = 1.0; 
+                if(isP) document.getElementById('invincible-msg').style.display = 'none';
+            }, 5000);
+        }
+
+        // --- Inputs ---
+        const keys = {}; let mousePressed = false;
+        window.addEventListener('keydown', e => {
+            keys[e.code] = true;
+            if(weaponSets[e.key]) { currentSet = weaponSets[e.key]; document.getElementById('weapon-txt').innerText = currentSet.name; }
+            if(e.code === 'KeyQ' && specialGauge >= 100) triggerSpecial();
+        });
+        window.addEventListener('keyup', e => keys[e.code] = false);
+        window.addEventListener('mousedown', e => { if(e.button === 0) mousePressed = true; if(e.button === 2) useSub(); });
+        window.addEventListener('mouseup', e => { if(e.button === 0) mousePressed = false; });
+        window.oncontextmenu = (e) => e.preventDefault();
+
+        function useSub() { if(playerStats.ink >= 40) { playerStats.ink -= 40; createInk(player.position.clone().add(new THREE.Vector3(0,0,-6).applyQuaternion(player.quaternion)), 0x00ff00, player, 6); } }
+        function triggerSpecial() {
+            specialGauge = 0;
+            if(currentSet.name === 'シューター') createInk(player.position, 0x00ff00, player, 16);
+            else if(currentSet.name === 'ローラー') for(let i=0; i<12; i++) createInk(player.position.clone().add(new THREE.Vector3(0,0,-i*4).applyQuaternion(player.quaternion)), 0x00ff00, player, 5);
+            else for(let i=0; i<25; i++) createInk(player.position.clone().add(new THREE.Vector3(0,0,-i*3).applyQuaternion(player.quaternion)), 0x00ff00, player, 3);
+        }
+
+        renderer.domElement.addEventListener('click', () => { 
+            if(!isGameActive && timeLeft === 180) { 
+                renderer.domElement.requestPointerLock(); 
+                startCountdown(); 
+            } else if (isGameActive) {
+                renderer.domElement.requestPointerLock();
+            }
+        });
+
+        function startCountdown() {
+            let count = 3; document.getElementById('central-msg').style.display = 'block';
+            const timer = setInterval(() => {
+                document.getElementById('central-msg').innerText = count > 0 ? count : "GO!";
+                if(count < 0) { clearInterval(timer); document.getElementById('central-msg').style.display = 'none'; isGameActive = true; startMatchTimer(); }
+                count--;
+            }, 1000);
+        }
+
+        function startMatchTimer() { 
+            const tObj = setInterval(() => { 
+                if(!isGameActive) { clearInterval(tObj); return; }
+                timeLeft--; 
+                document.getElementById('timer-txt').innerText = timeLeft; 
+                if(timeLeft <= 0) { isGameActive = false; showResults(); clearInterval(tObj); } 
+            }, 1000); 
+        }
+
+        function showResults() {
+            document.exitPointerLock(); document.getElementById('result-screen').style.display = 'flex';
+            let g = 0, p = 0; inkSplashes.forEach(s => { if(s.color === 0x00ff00) g += s.radius; else p += s.radius; });
+            const total = g + p || 1;
+            const gP = Math.round((g / total) * 100);
+            document.getElementById('bar-green').style.width = gP + "%";
+            document.getElementById('bar-purple').style.width = (100 - gP) + "%";
+            document.getElementById('percentage-txt').innerText = `GREEN ${gP}% vs PURPLE ${100-gP}%`;
+            camera.removeFromParent(); camera.position.set(0, 95, 0); camera.lookAt(0,0,0);
+        }
+
+        let yaw = 0, pitch = 0;
+        window.addEventListener('mousemove', e => { 
+            if (document.pointerLockElement === renderer.domElement) { 
+                yaw -= e.movementX * 0.002; 
+                pitch -= e.movementY * 0.002; 
+                pitch = Math.max(-Math.PI/3, Math.min(Math.PI/4, pitch)); 
+            } 
+        });
+
+        // --- Main Loop ---
+        function animate(now) {
+            requestAnimationFrame(animate);
+            if(!isGameActive) { renderer.render(scene, camera); return; }
+
+            // 落下判定
+            if(Math.abs(player.position.x) > FLOOR_SIZE/2 || Math.abs(player.position.z) > FLOOR_SIZE/2) { respawn(player, playerStats, true); }
+
+            const onMy = inkSplashes.some(s => s.color === 0x00ff00 && Math.hypot(player.position.x-s.x, player.position.z-s.z) < s.radius);
+            const diving = (keys['ShiftLeft'] || keys['ShiftRight']) && onMy;
+
+            if(diving) { 
+                player.material.opacity = 0.3; 
+                player.position.y = 0.3; 
+                playerStats.ink = Math.min(100, playerStats.ink + 1); 
+            } else { 
+                player.material.opacity = playerStats.isInvincible ? 0.4 : 1.0; 
+                player.position.y = 0.8; 
+            }
+
+            // 移動
+            let spd = diving ? 0.25 : 0.12;
+            let mv = new THREE.Vector3();
+            if(keys['KeyW']) mv.z -= 1; if(keys['KeyS']) mv.z += 1;
+            if(keys['KeyA']) mv.x -= 1; if(keys['KeyD']) mv.x += 1;
+            if(mv.lengthSq() > 0) {
+                player.position.add(mv.normalize().multiplyScalar(spd).applyQuaternion(player.quaternion));
+                if(currentSet.name === 'ローラー' && !diving && playerStats.ink > 0) {
+                    createInk(player.position.clone().add(new THREE.Vector3(0,-0.7,0)), 0x00ff00, player, 3.5);
+                    playerStats.ink -= 0.4;
+                }
+            }
+            player.rotation.y = yaw; camera.rotation.x = pitch;
+
+            // 射撃
+            if(mousePressed && !diving && playerStats.ink > 2) {
+                const r = new THREE.Raycaster(); 
+                r.setFromCamera(new THREE.Vector2(0,0), camera);
+                const hits = r.intersectObject(floor);
+                if(hits.length > 0) {
+                    if(currentSet.name === 'チャージャー') { createInk(hits[0].point, 0x00ff00, player, 1.5); playerStats.ink -= 10; }
+                    else if(currentSet.name === 'シューター') { createInk(hits[0].point, 0x00ff00, player, 2.2); playerStats.ink -= 0.8; }
+                }
+            }
+
+            // CPU AI
+            const allBots = [...teammates, ...enemies];
+            allBots.forEach(bot => {
+                if(bot.userData.isDead) return;
+                if(Math.abs(bot.position.x) > FLOOR_SIZE/2 || Math.abs(bot.position.z) > FLOOR_SIZE/2) { respawn(bot, bot.userData, false); return; }
+                
+                const botOnMy = inkSplashes.some(s => s.color === bot.userData.color && Math.hypot(bot.position.x-s.x, bot.position.z-s.z) < s.radius);
+                if(bot.userData.ink < 10 && botOnMy) bot.userData.isDiving = true;
+                if(bot.userData.ink >= 100) bot.userData.isDiving = false;
+                
+                if(bot.userData.isDiving) { 
+                    bot.material.opacity = 0.2; bot.position.y = 0.3; bot.userData.ink += 1.5; return; 
+                }
+                bot.material.opacity = bot.userData.isInvincible ? 0.4 : 1.0; bot.position.y = 0.8;
+                
+                const targets = (bot.userData.color === 0x00ff00) ? enemies : [player, ...teammates];
+                let closest = null, minD = Infinity;
+                targets.forEach(t => { 
+                    const d = bot.position.distanceTo(t.position); 
+                    if(d < minD && !(t.userData?.isDead || (t===player && playerStats.hp<=0))) { minD = d; closest = t; } 
+                });
+
+                if(closest && minD < 40) {
+                    bot.lookAt(closest.position.x, 0.8, closest.position.z);
+                    if(minD > 12) bot.position.add(new THREE.Vector3().subVectors(closest.position, bot.position).normalize().multiplyScalar(0.08));
+                    if(now - bot.userData.lastShot > 500) { 
+                        createInk(closest.position.clone().add(new THREE.Vector3((Math.random()-0.5)*8,-0.8,(Math.random()-0.5)*8)), bot.userData.color, bot, 2.5); 
+                        bot.userData.lastShot = now; bot.userData.ink -= 5; 
+                    }
+                } else {
+                    bot.userData.wanderAngle += (Math.random()-0.5)*0.2; bot.rotation.y = bot.userData.wanderAngle;
+                    bot.position.add(new THREE.Vector3(Math.sin(bot.rotation.y), 0, Math.cos(bot.rotation.y)).multiplyScalar(0.07));
+                    if(now - bot.userData.lastShot > 1000) { createInk(bot.position, bot.userData.color, bot, 3); bot.userData.lastShot = now; }
+                }
+            });
+
+            // UI更新
+            document.getElementById('special-fill').style.width = specialGauge + "%";
+            document.getElementById('special-ready').style.display = specialGauge >= 100 ? 'block' : 'none';
+            document.getElementById('ink-fill').style.height = playerStats.ink + "%";
+            document.getElementById('hp-fill').style.width = playerStats.hp + "%";
+            renderer.render(scene, camera);
+        }
+        
+        // 最初の実行
+        requestAnimationFrame(animate);
+
+    </script>
+</body>
+</html>
